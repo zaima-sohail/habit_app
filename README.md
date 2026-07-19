@@ -1,4 +1,4 @@
-# Habit & Goal Tracker — Backend
+# Habit & Goal Tracker 
 
 Production-grade REST + real-time API for a Daily Habit & Goal Tracker, built for the Khizex Full-Stack Internship assignment.
 
@@ -192,5 +192,132 @@ Unit tests (Jest + ts-jest) cover the date/timezone utility functions that the e
 
 ```bash
 npm test
+```# Habit & Goal Tracker — Frontend (Ember)
+
+Next.js (App Router) frontend for the Daily Habit & Goal Tracker assignment. This README covers the **frontend only** — see the `server/README.md` for backend architecture, concurrency, and timezone handling.
+
+---
+
+## Tech Stack
+
+| Layer | Choice |
+|---|---|
+| Framework | Next.js 16 (App Router, Turbopack) |
+| Language | TypeScript (strict mode) |
+| Styling | Tailwind CSS v4 |
+| Animation | Framer Motion |
+| 3D | Three.js + React Three Fiber + drei |
+| Charts | Recharts |
+| Tilt/depth effect | react-parallax-tilt |
+| Icons | lucide-react |
+| Real-time | socket.io-client |
+| HTTP | Axios (with cookie-based auth) |
+| Fonts | Fraunces (display), Inter (body), IBM Plex Mono (data/streak numbers) |
+
+---
+
+## Setup Instructions
+
+```bash
+cd habit-web
+npm install
+cp .env.local.example .env.local   # fill in the API URL
+npm run dev
 ```
+
+The app starts on `http://localhost:3000` by default and expects the backend (`server/`) running on `http://localhost:5000`.
+
+## Environment Variables
+
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_API_URL` | Base URL of the backend API (e.g. `http://localhost:5000` in dev, the deployed backend URL in production) |
+
+Only variables prefixed `NEXT_PUBLIC_` are exposed to browser code in Next.js, which is why the API URL uses that prefix — no secrets live on the frontend, since all sensitive operations (JWT signing, password hashing, DB access) happen server-side.
+
+---
+
+## Architecture Overview
+
+```
+app/
+  page.tsx                → landing page (3D hero)
+  login/, register/       → auth pages
+  forgot-password/, reset-password/
+  dashboard/               → main habit list + check-in
+  habits/[id]/             → habit detail: 3D streak flame, heatmap, charts
+  goals/, goals/[id]/      → goal CRUD + progress ring
+  notifications/           → pending/recent reminders
+  profile/                 → account settings
+  admin/
+    layout.tsx              → role-gate for all /admin/* routes
+    users/, reminders/, live/ → admin panel + live Socket.IO dashboard
+  not-found.tsx             → custom 404
+components/
+  StreakFlame3D.tsx         → 3D streak visualization (habit detail page)
+  HeroScene.tsx             → 3D landing page hero (orbiting core + particles)
+  Heatmap.tsx               → GitHub-style contribution heatmap
+  CategoryIcon.tsx          → category-colored icon badges
+lib/
+  api.ts                    → shared Axios instance (httpOnly cookie auth)
+  socket.ts                 → shared Socket.IO client instance
+```
+
+Pages are kept as thin as reasonably possible: data-fetching and mutation calls go through the shared `lib/api.ts` Axios instance, which automatically sends the httpOnly `accessToken`/`refreshToken` cookies set by the backend (`withCredentials: true`) — the frontend never touches raw tokens directly.
+
+---
+
+## Authentication Model
+
+The frontend holds **no tokens in JavaScript-accessible storage** — no localStorage, no sessionStorage, no cookies read by client code. Login/register/refresh/logout all set and clear httpOnly cookies server-side; the frontend simply calls the endpoint and reacts to the HTTP status code. This was a deliberate security choice matching the backend's design: even if a script injection occurred on the frontend, there would be no token sitting in an inspectable JS variable to steal.
+
+Protected pages (`dashboard`, `habits/[id]`, `goals`, etc.) each fetch their own data on mount and redirect to `/login` on a `401`, rather than relying on a global auth-guard wrapper — simple and explicit given the size of the app.
+
+---
+
+## 3D Components (Required, Section 4.5)
+
+Three genuine Three.js/React Three Fiber scenes are used, each serving a distinct purpose rather than being decorative filler:
+
+1. **`HeroScene.tsx`** (landing page) — a distorted, glowing "ember" core with two independently tilted, rotating orbit rings and a particle field, rendered inside `@react-three/fiber`'s `<Canvas>`. Sets the brand's visual identity on first impression.
+2. **`StreakFlame3D.tsx`** (habit detail page) — a `MeshDistortMaterial` sphere whose scale, color, and glow intensity scale directly with `currentStreak`, so a longer streak visibly looks "hotter." This is the literal "streak flame" the assignment suggests.
+3. **Tilt-on-hover depth** (dashboard) — `react-parallax-tilt` wraps each habit card, giving a subtle 3D tilt + glare response to mouse movement, satisfying the "subtle 3D depth on habit/goal cards" suggestion without a second WebGL canvas per card (an earlier per-card 3D badge attempt was reverted after hitting the browser's simultaneous-WebGL-context limit with many habits — documented as a trade-off below).
+
+All 3D `Canvas` components are loaded via `next/dynamic` with `{ ssr: false }`, since WebGL has no server-side rendering context — attempting to server-render a `<Canvas>` throws at build time.
+
+---
+
+## Real-Time (Socket.IO)
+
+`lib/socket.ts` exports a single shared, lazily-created Socket.IO client (`autoConnect: false`), so multiple pages can call `.connect()`/`.disconnect()` without creating duplicate connections. The admin **Live Activity** page (`admin/live/page.tsx`) is the primary consumer:
+
+- `users:pulse` → live active-connection count
+- `habit:checkin` → live activity feed of check-ins across all users, appended without a page refresh
+- `reminder:failure_alert` → red banner pushed the instant the backend's failure-rate threshold is crossed
+
+The dashboard page also opens a socket connection on mount (even for non-admin users) purely so the active-user count reflects real concurrent usage, not just admins with the live page open.
+
+---
+
+## Data Visualization
+
+- **Heatmap** (`components/Heatmap.tsx`) — a pure CSS-grid GitHub-style contribution graph over the last 12 weeks, built from the backend's `/history` endpoint, with no charting library dependency for something this simple.
+- **Completion charts** (`recharts`) — weekly/monthly completion-rate bars on the habit detail page, sourced from the backend's `/stats?period=week|month` endpoint (which itself accounts for each habit's frequency type — daily vs. x-per-week vs. interval — server-side, so the frontend just renders whatever percentage comes back).
+- **Goal progress ring** — a hand-drawn SVG ring (stroke-dasharray animation) rather than a charting library, since it's a single value and a library would be overkill.
+
+---
+
+## Motion & Accessibility
+
+Framer Motion drives page-entry animations (hero text, feature cards) with `whileInView` reveals on the landing page. `prefers-reduced-motion` handling is a known gap — see Trade-offs below.
+
+---
+
+## Known Trade-offs / What I'd Improve With More Time
+
+- **`prefers-reduced-motion` is not yet wired into the Framer Motion variants.** Motion works well but doesn't currently check the media query to reduce/disable animation for users who've requested it at the OS level — a straightforward follow-up using `useReducedMotion()` from Framer Motion.
+- **Habit creation only supports `daily` frequency from the UI.** The backend fully supports `x_per_week` and `interval` frequencies (and their streak math is unit-tested), but the dashboard's create-habit form doesn't yet expose a frequency-type selector — those types can currently only be created via the API directly. This is the next piece I'd build.
+- **Backfill (logging a past date) has no dedicated UI.** The backend's check-in endpoint accepts an optional `date` field for exactly this purpose, but the dashboard's "Mark done" button only ever sends today's date. A small date-picker modal on each habit card would close this gap.
+- **An earlier attempt at a 3D icon per habit card was reverted** after discovering it silently broke past ~8 simultaneous habits due to the browser's WebGL context limit — replaced with a single shared `CategoryIcon` (SVG, not 3D) per card plus the parallax-tilt depth effect, keeping the "3D depth on cards" spirit of the spec without the reliability issue.
+- **Token refresh is reactive, not proactive** — an Axios response interceptor retries a request once after a `401` by calling `/api/auth/refresh`, rather than refreshing on a timer before expiry. Works correctly but means the very first request after a 15-minute idle period pays one extra round-trip.
 
